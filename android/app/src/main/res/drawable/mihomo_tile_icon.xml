@@ -1,0 +1,51 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="1.28"
+        android:scaleY="1.28">
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M101,218 C83,262 93,312 127,343"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="18" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M194,133 C246,112 302,125 337,160"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="18" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M286,370 C317,355 342,333 359,305"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="18" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M153,186 H244 C270,186 287,202 287,228 V242 H323 M287,242 H263 C238,242 221,259 221,284 V327"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="20" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M135,145 A42,42 0,1 0,135 229 A42,42 0,1 0,135 145"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="20" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M354,202 A42,42 0,1 0,354 286 A42,42 0,1 0,354 202"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="20" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M221,326 A42,42 0,1 0,221 410 A42,42 0,1 0,221 326"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="20" />
+    </group>
+</vector>

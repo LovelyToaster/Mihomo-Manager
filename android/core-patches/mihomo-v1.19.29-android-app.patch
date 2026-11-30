@@ -1,0 +1,15 @@
+diff --git a/listener/sing_tun/server_android.go b/listener/sing_tun/server_android.go
+--- a/listener/sing_tun/server_android.go
++++ b/listener/sing_tun/server_android.go
+@@
+ func (l *Listener) buildAndroidRules(tunOptions *tun.Options) error {
+--	packageManager, err := getPackageManager()
+--	if err != nil {
+--		return err
+--	}
+--	tunOptions.BuildAndroidRules(packageManager, l.handler)
++	// A regular Android application cannot read /data/system/packages.xml.
++	// This app does not expose package-based include/exclude rules, so the
++	// optional Android package metadata lookup is not required for its TUN.
+ 	return nil
+ }
