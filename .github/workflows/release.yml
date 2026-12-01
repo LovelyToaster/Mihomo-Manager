@@ -254,11 +254,13 @@ jobs:
           cd dist
           source="$GITHUB_SHA"
           title="Mihomo Manager $VERSION"
-          flags=(--latest)
+          kind_flags=()
+          make_latest=true
           if [[ "$WEEKLY" == true ]]; then
             source=$(cat android-app-commit.txt)
             title="Mihomo Manager Android $ANDROID_VERSION"
-            flags=(--prerelease --latest=false)
+            kind_flags=(--prerelease)
+            make_latest=false
           else
             files+=("MihomoManager-$VERSION-windows-x64-setup.exe" "MihomoManager-$VERSION-android-arm64.aab")
           fi
@@ -279,13 +281,17 @@ jobs:
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md"
           else
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$source" \
-              --title "$title" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md" "${flags[@]}"
+              --title "$title" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md" "${kind_flags[@]}"
           fi
           gh release upload "$tag" "${files[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/mihomo-release.json"
+          release_id=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json databaseId,isDraft \
+            --jq 'select(.isDraft) | .databaseId')
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          release_api="repos/$GITHUB_REPOSITORY/releases/$release_id"
+          gh api "$release_api" > "$RUNNER_TEMP/mihomo-release.json"
           while read -r digest name; do
             jq -e --arg name "$name" --arg digest "sha256:$digest" \
               '[.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest)] | length == 1' \
               "$RUNNER_TEMP/mihomo-release.json"
           done < SHA256SUMS
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false "${flags[@]}"
+          gh api --method PATCH "$release_api" -F draft=false -f "make_latest=$make_latest" --jq '.html_url'
