@@ -76,13 +76,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: 打包 Windows x64
         run: |
-          choco install innosetup --version=6.4.3 --yes --no-progress --allow-downgrade
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $iscc = Get-Item -LiteralPath "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          Write-Host "Inno Setup $($iscc.VersionInfo.ProductVersion)"
           $params = @{
             Version = $env:VERSION
             BuildNumber = [int]$env:BUILD_CODE
             ReleaseRepository = $env:GITHUB_REPOSITORY
-            IsccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            IsccPath = $iscc.FullName
           }
           if ($env:WINDOWS_SIGNER) { $params.WindowsSigner = $env:WINDOWS_SIGNER }
           ./packaging/build-installer.ps1 @params
