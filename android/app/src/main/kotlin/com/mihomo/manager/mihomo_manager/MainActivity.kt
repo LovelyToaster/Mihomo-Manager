@@ -44,6 +44,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         RuntimeBridge.context = applicationContext
 
+        AppUpdateInstaller(this).register(flutterEngine.dartExecutor.binaryMessenger)
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PLATFORM_CHANNEL)
             .setMethodCallHandler { call, result -> handlePlatform(call, result) }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, RUNTIME_CHANNEL)

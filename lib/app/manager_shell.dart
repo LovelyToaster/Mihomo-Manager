@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../domain/models/models.dart';
 import 'app_controller.dart';
 import 'app_theme.dart';
+import 'app_updates.dart';
 import 'pages/core_page.dart';
 import 'pages/dashboard_page.dart';
 import 'pages/geo_page.dart';
@@ -98,6 +99,25 @@ class _ManagerShellState extends ConsumerState<ManagerShell>
       appControllerProvider.select((value) => value.operationMessage),
       (previous, message) {
         if (message != null) showManagerMessage(context, message);
+      },
+    );
+    ref.listen(
+      appUpdatesProvider.select((value) => value?.available?.version),
+      (_, version) {
+        if (version == null ||
+            !controller.initialized ||
+            destination == _Destination.settings) {
+          return;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('发现应用新版本 $version'),
+            action: SnackBarAction(
+              label: '查看',
+              onPressed: () => _navigate(_Destination.settings),
+            ),
+          ),
+        );
       },
     );
     if (!controller.initialized) {

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/models.dart';
 import '../app_controller.dart';
 import '../widgets/manager_components.dart';
+import 'app_update_card.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -138,6 +139,8 @@ class SettingsPage extends ConsumerWidget {
           icon: Icons.folder_outlined,
           children: <Widget>[SelectableText(controller.paths.root.path)],
         ),
+        const SizedBox(height: 16),
+        const AppUpdateCard(),
       ],
     );
   }
