@@ -1,0 +1,17 @@
+name: 每周检查 Android 内核更新
+
+on:
+  schedule:
+    - cron: "17 1 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    uses: ./.github/workflows/release.yml
+    with:
+      weekly: true
+      publish: ${{ github.event_name == 'schedule' }}
+    secrets: inherit

@@ -1,0 +1,262 @@
+name: 双端打包与发布
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+  workflow_call:
+    inputs:
+      weekly:
+        type: boolean
+        default: false
+      publish:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mihomo-manager-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      needed: ${{ steps.plan.outputs.needed }}
+      version: ${{ steps.plan.outputs.version }}
+      code: ${{ steps.plan.outputs.code }}
+      core: ${{ steps.plan.outputs.core }}
+      rebuild: ${{ steps.plan.outputs.rebuild }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          WEEKLY: ${{ inputs.weekly }}
+          PUBLISH: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: python3 packaging/release_plan.py
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: windows-2022
+    environment: ${{ needs.plan.outputs.publish == 'true' && 'release' || 'build' }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD_CODE: ${{ needs.plan.outputs.code }}
+      WINDOWS_SIGNER: ${{ needs.plan.outputs.publish == 'true' && vars.WINDOWS_SIGNER_SHA1 || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
+        with:
+          flutter-version: "3.44.9"
+      - name: 测试
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter analyze --no-pub
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          flutter test --no-pub
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: 打包 Windows x64
+        run: |
+          choco install innosetup --version=6.4.3 --yes --no-progress --allow-downgrade
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $params = @{
+            Version = $env:VERSION
+            BuildNumber = [int]$env:BUILD_CODE
+            ReleaseRepository = $env:GITHUB_REPOSITORY
+            IsccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if ($env:WINDOWS_SIGNER) { $params.WindowsSigner = $env:WINDOWS_SIGNER }
+          ./packaging/build-installer.ps1 @params
+      - name: 签名 Windows 安装包
+        if: needs.plan.outputs.publish == 'true' && vars.WINDOWS_SIGNER_SHA1 != ''
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:PFX_BASE64 -or !$env:PFX_PASSWORD) { throw '缺少 Windows 发布证书' }
+          $pfx = Join-Path $env:RUNNER_TEMP 'mihomo-release.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+            $password = ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force
+            $certificate = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My
+            if ($certificate.Thumbprint -ine $env:WINDOWS_SIGNER) { throw 'Windows 签名证书指纹不匹配' }
+            $signTool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter signtool.exe -Recurse |
+              Where-Object DirectoryName -Like '*\x64' | Sort-Object FullName -Descending | Select-Object -First 1
+            if (!$signTool) { throw '找不到 SignTool' }
+            $installer = "dist/MihomoManager-$env:VERSION-windows-x64-setup.exe"
+            & $signTool.FullName sign /sha1 $env:WINDOWS_SIGNER /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $installer
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & $signTool.FullName verify /pa $installer
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64
+          path: dist/MihomoManager-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    environment: ${{ needs.plan.outputs.publish == 'true' && 'release' || 'build' }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD_CODE: ${{ needs.plan.outputs.code }}
+      CORE_VERSION: ${{ needs.plan.outputs.core }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
+        with:
+          flutter-version: "3.44.9"
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        if: needs.plan.outputs.rebuild == 'true'
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: 重建带 TUN 补丁的 Android 内核
+        if: needs.plan.outputs.rebuild == 'true'
+        run: bash packaging/build-android-core.sh "$CORE_VERSION"
+      - name: 配置 SDK 与发行密钥
+        env:
+          KEYSTORE_BASE64: ${{ needs.plan.outputs.publish == 'true' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'cmake;3.22.1'
+          flutter pub get
+          if [[ "$PUBLISH" == true ]]; then
+            test -n "$KEYSTORE_BASE64"
+            umask 077
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/mihomo-android-release.jks"
+          fi
+      - name: 打包 Android arm64
+        env:
+          MIHOMO_ANDROID_KEYSTORE: ${{ runner.temp }}/mihomo-android-release.jks
+          MIHOMO_ANDROID_KEY_ALIAS: ${{ needs.plan.outputs.publish == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
+          MIHOMO_ANDROID_KEY_PASSWORD: ${{ needs.plan.outputs.publish == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
+          MIHOMO_ANDROID_STORE_PASSWORD: ${{ needs.plan.outputs.publish == 'true' && secrets.ANDROID_STORE_PASSWORD || '' }}
+          EXPECTED_CERT: ${{ vars.ANDROID_SIGNER_SHA256 }}
+        run: |
+          mkdir -p dist
+          args=(--target-platform android-arm64 "--build-name=$VERSION" "--build-number=$BUILD_CODE"
+            "--dart-define=APP_RELEASE_VERSION=$VERSION" "--dart-define=APP_RELEASE_REPOSITORY=$GITHUB_REPOSITORY")
+          if [[ "$PUBLISH" == true ]]; then
+            test -n "$MIHOMO_ANDROID_KEY_ALIAS" && test -n "$MIHOMO_ANDROID_KEY_PASSWORD" && test -n "$MIHOMO_ANDROID_STORE_PASSWORD"
+            test -n "$EXPECTED_CERT"
+            flutter build apk --release "${args[@]}"
+            flutter build appbundle --release "${args[@]}"
+            apk="dist/MihomoManager-$VERSION-android-arm64.apk"
+            cp build/app/outputs/flutter-apk/app-release.apk "$apk"
+            cp build/app/outputs/bundle/release/app-release.aab "dist/MihomoManager-$VERSION-android-arm64.aab"
+            certificate=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" |
+              sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            expected=$(printf '%s' "$EXPECTED_CERT" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            [[ "$certificate" == "$expected" ]]
+          else
+            flutter build apk --debug "${args[@]}"
+            apk="dist/MihomoManager-$VERSION-android-arm64-debug.apk"
+            cp build/app/outputs/flutter-apk/app-debug.apk "$apk"
+          fi
+          local_core=$(sha256sum android/app/src/main/jniLibs/arm64-v8a/libmihomo.so | cut -d ' ' -f1)
+          apk_core=$(unzip -p "$apk" lib/arm64-v8a/libmihomo.so | sha256sum | cut -d ' ' -f1)
+          [[ "$apk_core" == "$local_core" ]]
+          [[ "$(unzip -p "$apk" assets/flutter_assets/assets/mihomo.version)" == "$CORE_VERSION" ]]
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/mihomo-apk-info.txt"
+          grep -F "package: name='com.mihomo.manager.mihomo_manager' versionCode='$BUILD_CODE' versionName='$VERSION'" "$RUNNER_TEMP/mihomo-apk-info.txt"
+          grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/mihomo-apk-info.txt"
+          if [[ "$PUBLISH" == true ]]; then
+            aab="dist/MihomoManager-$VERSION-android-arm64.aab"
+            bundle_core=$(unzip -p "$aab" base/lib/arm64-v8a/libmihomo.so | sha256sum | cut -d ' ' -f1)
+            [[ "$bundle_core" == "$local_core" ]]
+            [[ "$(unzip -p "$aab" base/assets/flutter_assets/assets/mihomo.version)" == "$CORE_VERSION" ]]
+            jarsigner -verify "$aab"
+            bundle_cert=$(keytool -J-Duser.language=en -printcert -jarfile "$aab" |
+              sed -n 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            [[ "$bundle_cert" == "$expected" ]]
+          fi
+          if [[ -f build/android-core-commit.txt ]]; then
+            cp build/android-core-commit.txt dist/
+            cp "build/MihomoCore-$CORE_VERSION-src.tar.gz" dist/
+          fi
+      - name: 清理签名文件
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/mihomo-android-release.jks"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, windows, android]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD_CODE: ${{ needs.plan.outputs.code }}
+      CORE_VERSION: ${{ needs.plan.outputs.core }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 核验制品并发布正式版本
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          files=("MihomoManager-$VERSION-windows-x64-setup.exe"
+                 "MihomoManager-$VERSION-android-arm64.apk"
+                 "MihomoManager-$VERSION-android-arm64.aab")
+          cd dist
+          if [[ -f android-core-commit.txt ]]; then
+            files+=("MihomoCore-$CORE_VERSION-src.tar.gz")
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS
+          {
+            printf 'Android 内置 Mihomo：%s\n\n' "$CORE_VERSION"
+            printf '<!-- mihomo-manager-build:%s;core:%s -->\n' "$BUILD_CODE" "$CORE_VERSION"
+            printf '<!-- source:%s -->\n' "$GITHUB_SHA"
+            if [[ -f android-core-commit.txt ]]; then
+              printf '<!-- core-source:%s -->\n' "$(cat android-core-commit.txt)"
+            fi
+          } > "$RUNNER_TEMP/mihomo-release-notes.md"
+          if existing=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft'); then
+            [[ "$existing" == true ]]
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+              --title "Mihomo Manager $VERSION" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md"
+          fi
+          gh release upload "$tag" "${files[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/mihomo-release.json"
+          while read -r digest name; do
+            jq -e --arg name "$name" --arg digest "sha256:$digest" \
+              '[.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest)] | length == 1' \
+              "$RUNNER_TEMP/mihomo-release.json"
+          done < SHA256SUMS
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

@@ -48,6 +48,21 @@ flutter build apk --release --target-platform android-arm64
 flutter build appbundle --release --target-platform android-arm64
 ```
 
+## GitHub 发版与应用内更新
+
+将代码推送到用于分发的公开 GitHub 仓库。普通 PR 和手动运行「双端打包与发布」会生成用于验证的制品。正式发布由 `vX.Y.Z` 标签触发，标签与 `pubspec.yaml` 的版本名一致，版本名和 Android 构建号均须高于最新正式版。首次发布用 `v1.0.7` 与构建号 `8`。已有用户先用安装包覆盖安装一次，之后可在「设置 → 关于与更新」检查、下载并安装新版。
+
+在 GitHub 的 `release` 环境配置以下签名信息。变量和证书指纹可在已签名安装包中核对。
+
+| 平台 | 需要配置 |
+| --- | --- |
+| Android | Secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`ANDROID_STORE_PASSWORD`。变量 `ANDROID_SIGNER_SHA256` 填现有 APK 的证书 SHA-256 指纹。 |
+| Windows | 若使用 Authenticode，配置变量 `WINDOWS_SIGNER_SHA1` 及 Secrets `WINDOWS_PFX_BASE64`、`WINDOWS_PFX_PASSWORD`。未配置证书时，Windows 制品使用 GitHub 发布摘要校验，安装仍遵循系统提示。 |
+
+正式 Release 包含当前用户 Windows x64 安装 EXE、签名 Android arm64 APK、AAB 和 `SHA256SUMS`。发布前先上传到草稿并核验资产。应用比较正式版本，并在交给系统安装器前重新校验安装包。
+
+「每周检查 Android 内核更新」在默认分支每周一 09:17（北京时间）运行，GitHub Actions 可能延迟调度。首个正式应用版本发布后，工作流比较当前内置核心与 MetaCubeX 最新正式核心。有新版时重建带 TUN 补丁的 Android arm64 核心，递增应用补丁版本和 Android 构建号，再经同一工作流打包并发布双端版本。若补丁无法应用、编译失败或验签失败，流程以失败结束。手动运行该每周工作流可预演，制品可供下载。重建核心的正式 Release 还会附带对应的已打补丁源代码。
+
 ## 项目文档
 
 - [贡献指南](AGENTS.md)

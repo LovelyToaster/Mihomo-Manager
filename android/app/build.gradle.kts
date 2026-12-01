@@ -12,6 +12,9 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
+fun releaseSigning(environment: String, property: String): String? =
+    System.getenv(environment) ?: keystoreProperties.getProperty(property)
+
 android {
     namespace = "com.mihomo.manager.mihomo_manager"
     compileSdk = flutter.compileSdkVersion
@@ -33,6 +36,11 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
 
+        ndk {
+            abiFilters.clear()
+            abiFilters.add("arm64-v8a")
+        }
+
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
@@ -50,15 +58,16 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols.add("**/libmihomo.so")
         }
     }
 
     signingConfigs {
         create("release") {
-            keyAlias = keystoreProperties.getProperty("keyAlias")
-            keyPassword = keystoreProperties.getProperty("keyPassword")
-            storeFile = keystoreProperties.getProperty("storeFile")?.let { path: String -> file(path) }
-            storePassword = keystoreProperties.getProperty("storePassword")
+            keyAlias = releaseSigning("MIHOMO_ANDROID_KEY_ALIAS", "keyAlias")
+            keyPassword = releaseSigning("MIHOMO_ANDROID_KEY_PASSWORD", "keyPassword")
+            storeFile = releaseSigning("MIHOMO_ANDROID_KEYSTORE", "storeFile")?.let { file(it) }
+            storePassword = releaseSigning("MIHOMO_ANDROID_STORE_PASSWORD", "storePassword")
         }
     }
 
