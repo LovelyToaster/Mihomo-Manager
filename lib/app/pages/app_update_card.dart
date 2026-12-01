@@ -20,9 +20,9 @@ class AppUpdateCard extends ConsumerWidget {
       children: [
         DetailRow(
           label: '应用版本',
-          value: updates.service.currentVersion.isEmpty
+          value: updates.service.installedVersion.isEmpty
               ? '本地开发构建'
-              : updates.service.currentVersion,
+              : updates.service.installedVersion,
         ),
         if (!updates.service.configured)
           const Text('此构建未配置正式应用更新源。')

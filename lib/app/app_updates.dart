@@ -111,6 +111,7 @@ class AppUpdates extends ChangeNotifier {
         final result = await _android.invokeMethod<String>('install', {
           'path': file.path,
           'version': release.version,
+          'buildNumber': release.buildNumber,
         });
         message = result == 'permission'
             ? '请授权安装来自此应用的更新，返回后再次点击安装。'

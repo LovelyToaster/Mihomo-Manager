@@ -22,7 +22,8 @@ internal class AppUpdateInstaller(private val activity: Activity) {
             try {
                 val path = requireNotNull(call.argument<String>("path"))
                 val version = requireNotNull(call.argument<String>("version"))
-                result.success(install(path, version))
+                val buildNumber = call.argument<Int>("buildNumber")
+                result.success(install(path, version, buildNumber))
             } catch (error: Exception) {
                 result.error("apk_install", error.message ?: "无法打开 Android 安装器。", null)
             }
@@ -30,7 +31,7 @@ internal class AppUpdateInstaller(private val activity: Activity) {
     }
 
     @Suppress("DEPRECATION")
-    private fun install(path: String, version: String): String {
+    private fun install(path: String, version: String, buildNumber: Int?): String {
         val root = File(activity.filesDir, "MihomoManager/staging/app-updates").canonicalFile
         val apk = File(path).canonicalFile
         require(apk.isFile && apk.parentFile?.parentFile == root &&
@@ -48,7 +49,8 @@ internal class AppUpdateInstaller(private val activity: Activity) {
             "无法读取安装包元数据。"
         }
         require(candidate.packageName == current.packageName && candidate.versionName == version &&
-            versionCode(candidate) > versionCode(current)) {
+            versionCode(candidate) > versionCode(current) &&
+            (buildNumber == null || versionCode(candidate) == buildNumber.toLong())) {
             "安装包的应用标识或版本不匹配。"
         }
         require(signatures(current).isNotEmpty() && signatures(current) == signatures(candidate)) {

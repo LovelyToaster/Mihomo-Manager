@@ -31,6 +31,9 @@ jobs:
       core: ${{ steps.plan.outputs.core }}
       rebuild: ${{ steps.plan.outputs.rebuild }}
       publish: ${{ steps.plan.outputs.publish }}
+      tag: ${{ steps.plan.outputs.tag }}
+      source: ${{ steps.plan.outputs.source }}
+      android_version: ${{ steps.plan.outputs.android_version }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -45,7 +48,7 @@ jobs:
 
   windows:
     needs: plan
-    if: needs.plan.outputs.needed == 'true'
+    if: needs.plan.outputs.needed == 'true' && !inputs.weekly
     runs-on: windows-2022
     environment: ${{ needs.plan.outputs.publish == 'true' && 'release' || 'build' }}
     env:
@@ -120,10 +123,13 @@ jobs:
       BUILD_CODE: ${{ needs.plan.outputs.code }}
       CORE_VERSION: ${{ needs.plan.outputs.core }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
+      WEEKLY: ${{ inputs.weekly }}
+      ANDROID_VERSION: ${{ needs.plan.outputs.android_version }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          ref: ${{ needs.plan.outputs.source || github.sha }}
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
@@ -159,23 +165,28 @@ jobs:
           EXPECTED_CERT: ${{ vars.ANDROID_SIGNER_SHA256 }}
         run: |
           mkdir -p dist
-          args=(--target-platform android-arm64 "--build-name=$VERSION" "--build-number=$BUILD_CODE"
-            "--dart-define=APP_RELEASE_VERSION=$VERSION" "--dart-define=APP_RELEASE_REPOSITORY=$GITHUB_REPOSITORY")
+          args=(--target-platform android-arm64 "--build-name=$ANDROID_VERSION" "--build-number=$BUILD_CODE"
+            "--dart-define=APP_RELEASE_VERSION=$VERSION" "--dart-define=APP_RELEASE_NATIVE_VERSION=$ANDROID_VERSION"
+            "--dart-define=APP_RELEASE_BUILD=$BUILD_CODE" "--dart-define=APP_RELEASE_REPOSITORY=$GITHUB_REPOSITORY")
           if [[ "$PUBLISH" == true ]]; then
             test -n "$MIHOMO_ANDROID_KEY_ALIAS" && test -n "$MIHOMO_ANDROID_KEY_PASSWORD" && test -n "$MIHOMO_ANDROID_STORE_PASSWORD"
             test -n "$EXPECTED_CERT"
             flutter build apk --release "${args[@]}"
-            flutter build appbundle --release "${args[@]}"
-            apk="dist/MihomoManager-$VERSION-android-arm64.apk"
+            apk="dist/MihomoManager-$ANDROID_VERSION-android-arm64.apk"
             cp build/app/outputs/flutter-apk/app-release.apk "$apk"
-            cp build/app/outputs/bundle/release/app-release.aab "dist/MihomoManager-$VERSION-android-arm64.aab"
+            if [[ "$WEEKLY" != true ]]; then
+              flutter build appbundle --release "${args[@]}"
+              cp build/app/outputs/bundle/release/app-release.aab "dist/MihomoManager-$VERSION-android-arm64.aab"
+            else
+              git rev-parse HEAD > dist/android-app-commit.txt
+            fi
             certificate=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" |
               sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
             expected=$(printf '%s' "$EXPECTED_CERT" | tr -d ':' | tr '[:upper:]' '[:lower:]')
             [[ "$certificate" == "$expected" ]]
           else
             flutter build apk --debug "${args[@]}"
-            apk="dist/MihomoManager-$VERSION-android-arm64-debug.apk"
+            apk="dist/MihomoManager-$ANDROID_VERSION-android-arm64-debug.apk"
             cp build/app/outputs/flutter-apk/app-debug.apk "$apk"
           fi
           local_core=$(sha256sum android/app/src/main/jniLibs/arm64-v8a/libmihomo.so | cut -d ' ' -f1)
@@ -183,9 +194,9 @@ jobs:
           [[ "$apk_core" == "$local_core" ]]
           [[ "$(unzip -p "$apk" assets/flutter_assets/assets/mihomo.version)" == "$CORE_VERSION" ]]
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/mihomo-apk-info.txt"
-          grep -F "package: name='com.mihomo.manager.mihomo_manager' versionCode='$BUILD_CODE' versionName='$VERSION'" "$RUNNER_TEMP/mihomo-apk-info.txt"
+          grep -F "package: name='com.mihomo.manager.mihomo_manager' versionCode='$BUILD_CODE' versionName='$ANDROID_VERSION'" "$RUNNER_TEMP/mihomo-apk-info.txt"
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/mihomo-apk-info.txt"
-          if [[ "$PUBLISH" == true ]]; then
+          if [[ "$PUBLISH" == true && "$WEEKLY" != true ]]; then
             aab="dist/MihomoManager-$VERSION-android-arm64.aab"
             bundle_core=$(unzip -p "$aab" base/lib/arm64-v8a/libmihomo.so | sha256sum | cut -d ' ' -f1)
             [[ "$bundle_core" == "$local_core" ]]
@@ -210,7 +221,7 @@ jobs:
 
   publish:
     needs: [plan, windows, android]
-    if: needs.plan.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.android.result == 'success' && (inputs.weekly || needs.windows.result == 'success') }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -220,6 +231,9 @@ jobs:
       BUILD_CODE: ${{ needs.plan.outputs.code }}
       CORE_VERSION: ${{ needs.plan.outputs.core }}
       GH_TOKEN: ${{ github.token }}
+      WEEKLY: ${{ inputs.weekly }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      ANDROID_VERSION: ${{ needs.plan.outputs.android_version }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -228,11 +242,19 @@ jobs:
       - name: 核验制品并发布正式版本
         run: |
           set -euo pipefail
-          tag="v$VERSION"
-          files=("MihomoManager-$VERSION-windows-x64-setup.exe"
-                 "MihomoManager-$VERSION-android-arm64.apk"
-                 "MihomoManager-$VERSION-android-arm64.aab")
+          tag="$RELEASE_TAG"
+          files=("MihomoManager-$ANDROID_VERSION-android-arm64.apk")
           cd dist
+          source="$GITHUB_SHA"
+          title="Mihomo Manager $VERSION"
+          flags=(--latest)
+          if [[ "$WEEKLY" == true ]]; then
+            source=$(cat android-app-commit.txt)
+            title="Mihomo Manager Android $ANDROID_VERSION"
+            flags=(--prerelease --latest=false)
+          else
+            files+=("MihomoManager-$VERSION-windows-x64-setup.exe" "MihomoManager-$VERSION-android-arm64.aab")
+          fi
           if [[ -f android-core-commit.txt ]]; then
             files+=("MihomoCore-$CORE_VERSION-src.tar.gz")
           fi
@@ -240,7 +262,7 @@ jobs:
           {
             printf 'Android 内置 Mihomo：%s\n\n' "$CORE_VERSION"
             printf '<!-- mihomo-manager-build:%s;core:%s -->\n' "$BUILD_CODE" "$CORE_VERSION"
-            printf '<!-- source:%s -->\n' "$GITHUB_SHA"
+            printf '<!-- source:%s -->\n' "$source"
             if [[ -f android-core-commit.txt ]]; then
               printf '<!-- core-source:%s -->\n' "$(cat android-core-commit.txt)"
             fi
@@ -249,8 +271,8 @@ jobs:
             [[ "$existing" == true ]]
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md"
           else
-            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
-              --title "Mihomo Manager $VERSION" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md"
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$source" \
+              --title "$title" --notes-file "$RUNNER_TEMP/mihomo-release-notes.md" "${flags[@]}"
           fi
           gh release upload "$tag" "${files[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/mihomo-release.json"
@@ -259,4 +281,4 @@ jobs:
               '[.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest)] | length == 1' \
               "$RUNNER_TEMP/mihomo-release.json"
           done < SHA256SUMS
-          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false "${flags[@]}"

@@ -23,6 +23,7 @@ class AppRelease {
     required this.url,
     required this.size,
     required this.digest,
+    this.buildNumber,
   });
 
   final String version;
@@ -31,6 +32,7 @@ class AppRelease {
   final Uri url;
   final int size;
   final String digest;
+  final int? buildNumber;
 }
 
 class AppUpdateService {
@@ -39,6 +41,8 @@ class AppUpdateService {
     required this.currentVersion,
     required this.target,
     required this.staging,
+    this.currentBuild = 0,
+    this.nativeVersion = '',
     http.Client? client,
   }) : _client = client ?? http.Client();
 
@@ -47,6 +51,12 @@ class AppUpdateService {
     r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$',
   );
   static final _digest = RegExp(r'^sha256:([0-9a-f]{64})$');
+  static final _coreTag = RegExp(
+    r'^android-v([0-9]+\.[0-9]+\.[0-9]+)-b([1-9][0-9]*)-core-(v[0-9]+\.[0-9]+\.[0-9]+)$',
+  );
+  static final _buildMarker = RegExp(
+    r'<!-- mihomo-manager-build:([0-9]+);core:(v[0-9]+\.[0-9]+\.[0-9]+) -->',
+  );
   static const _assetHosts = {
     'github.com',
     'release-assets.githubusercontent.com',
@@ -56,6 +66,8 @@ class AppUpdateService {
 
   final String repository;
   final String currentVersion;
+  final int currentBuild;
+  final String nativeVersion;
   final AppUpdateTarget target;
   final Directory staging;
   final http.Client _client;
@@ -63,24 +75,12 @@ class AppUpdateService {
   bool get configured =>
       _repository.hasMatch(repository) && _version.hasMatch(currentVersion);
 
+  String get installedVersion =>
+      nativeVersion.isEmpty ? currentVersion : nativeVersion;
+
   Future<AppRelease?> check() async {
     if (!configured) return null;
-    final uri = Uri.https(
-      'api.github.com',
-      '/repos/$repository/releases/latest',
-    );
-    final response = await _client
-        .get(uri, headers: {'Accept': 'application/vnd.github+json'})
-        .timeout(_timeout);
-    if (response.statusCode == 404) {
-      throw const AppException('release_unavailable', '发布仓库不可访问或尚未发布正式版本。');
-    }
-    if (response.statusCode != 200) {
-      throw AppException(
-        'release_unavailable',
-        '检查应用更新失败（HTTP ${response.statusCode}）。',
-      );
-    }
+    final response = await _fetch('/latest');
     final release = jsonDecode(utf8.decode(response.bodyBytes));
     if (release is! Map ||
         release['draft'] != false ||
@@ -94,7 +94,102 @@ class AppUpdateService {
       throw const AppException('release_invalid', '更新版本格式无效。');
     }
     final version = tag.substring(1);
-    if (!_isNewer(version, currentVersion)) return null;
+    final stableCode = _buildNumber(release);
+    final newer = _isNewer(version, currentVersion);
+    if (target == AppUpdateTarget.android &&
+        currentBuild > 0 &&
+        (newer || version == currentVersion)) {
+      if (stableCode == null) {
+        throw const AppException('release_invalid', '正式版缺少 Android 构建号。');
+      }
+      final core = await _latestCore(version, stableCode);
+      if (core != null) return core;
+      if (stableCode <= currentBuild) return null;
+      return _readAsset(release, tag, version, stableCode);
+    }
+    return newer ? _readAsset(release, tag, version, stableCode) : null;
+  }
+
+  Future<AppRelease?> _latestCore(String version, int stableCode) async {
+    Map? best;
+    var bestBuild = currentBuild > stableCode ? currentBuild : stableCode;
+    String? bestTag;
+    String? bestVersion;
+    var page = 1;
+    while (true) {
+      final response = await _fetch('', {'per_page': '100', 'page': '$page'});
+      final releases = jsonDecode(utf8.decode(response.bodyBytes));
+      if (releases is! List) {
+        throw const AppException('release_invalid', '更新源返回了无效的内核版本列表。');
+      }
+      for (final release in releases.whereType<Map>()) {
+        final tag = release['tag_name'];
+        if (tag is! String ||
+            release['draft'] != false ||
+            release['prerelease'] != true) {
+          continue;
+        }
+        final match = _coreTag.firstMatch(tag);
+        if (match == null || match[1] != version) continue;
+        final build = int.tryParse(match[2]!);
+        final body = release['body'];
+        if (build == null ||
+            build <= bestBuild ||
+            _buildNumber(release) != build ||
+            body is! String ||
+            _buildMarker.firstMatch(body)?[2] != match[3]) {
+          continue;
+        }
+        best = release;
+        bestBuild = build;
+        bestTag = tag;
+        bestVersion = '$version-${match[3]}';
+      }
+      if (response.headers['link']?.contains('rel="next"') != true) break;
+      page++;
+    }
+    return best == null
+        ? null
+        : _readAsset(best, bestTag!, bestVersion!, bestBuild);
+  }
+
+  int? _buildNumber(Map release) {
+    final body = release['body'];
+    final match = body is String ? _buildMarker.firstMatch(body) : null;
+    final value = match == null ? null : int.tryParse(match[1]!);
+    return value != null && value > 0 && value <= 2100000000 ? value : null;
+  }
+
+  Future<http.Response> _fetch(
+    String endpoint, [
+    Map<String, String>? query,
+  ]) async {
+    final uri = Uri.https(
+      'api.github.com',
+      '/repos/$repository/releases$endpoint',
+      query,
+    );
+    final response = await _client
+        .get(uri, headers: {'Accept': 'application/vnd.github+json'})
+        .timeout(_timeout);
+    if (response.statusCode == 404) {
+      throw const AppException('release_unavailable', '发布仓库不可访问或尚未发布正式版本。');
+    }
+    if (response.statusCode != 200) {
+      throw AppException(
+        'release_unavailable',
+        '检查应用更新失败（HTTP ${response.statusCode}）。',
+      );
+    }
+    return response;
+  }
+
+  AppRelease _readAsset(
+    Map release,
+    String tag,
+    String version,
+    int? buildNumber,
+  ) {
     final name = 'MihomoManager-$version-${target.suffix}';
     final assets = release['assets'];
     final matching = assets is List
@@ -136,6 +231,7 @@ class AppUpdateService {
       url: expected,
       size: size,
       digest: digest[1]!,
+      buildNumber: buildNumber,
     );
   }
 

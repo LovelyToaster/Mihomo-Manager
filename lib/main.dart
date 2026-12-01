@@ -32,6 +32,8 @@ Future<void> main() async {
     AppUpdateService(
       repository: const String.fromEnvironment('APP_RELEASE_REPOSITORY'),
       currentVersion: const String.fromEnvironment('APP_RELEASE_VERSION'),
+      currentBuild: const int.fromEnvironment('APP_RELEASE_BUILD'),
+      nativeVersion: const String.fromEnvironment('APP_RELEASE_NATIVE_VERSION'),
       target: Platform.isAndroid
           ? AppUpdateTarget.android
           : AppUpdateTarget.windows,

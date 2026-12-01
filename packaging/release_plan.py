@@ -8,20 +8,40 @@ from pathlib import Path
 
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 RELEASE_MARKER = re.compile(r"<!-- mihomo-manager-build:(\d+);core:(v" + VERSION + r") -->")
+CORE_TAG = re.compile(r"android-v(" + VERSION + r")-b([1-9]\d*)-core-(v" + VERSION + r")")
 
 
-def latest(repo, token=None):
+def request_releases(repo, endpoint, token=None):
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "Mihomo-Manager-release"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest", headers=headers)
+    request = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases{endpoint}", headers=headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response), response.headers.get("Link", "")
+
+
+def latest(repo, token=None):
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return json.load(response)
+        return request_releases(repo, "/latest", token)[0]
     except urllib.error.HTTPError as error:
         if error.code == 404 and repo != "MetaCubeX/mihomo":
             return None
         raise
+
+
+def published_cores(repo, token):
+    page = 1
+    while True:
+        releases, links = request_releases(repo, f"?per_page=100&page={page}", token)
+        for release in releases:
+            match = CORE_TAG.fullmatch(release.get("tag_name", ""))
+            marker = RELEASE_MARKER.search(release.get("body") or "")
+            if (match and marker and match[2] == marker[1] and match[3] == marker[2]
+                    and release.get("draft") is False and release.get("prerelease") is True):
+                yield int(match[2]), match[3]
+        if 'rel="next"' not in links:
+            return
+        page += 1
 
 
 def version_parts(value):
@@ -45,7 +65,9 @@ def plan():
     if publish and os.environ.get("REPOSITORY_PRIVATE") == "true":
         raise ValueError("自更新正式发布需要可由客户端访问的公开 GitHub 仓库")
     rebuild = False
-    previous = latest(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN")) if publish or weekly else None
+    repo, token = os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN")
+    previous = latest(repo, token) if publish or weekly else None
+    source = ""
     previous_version, previous_code, previous_core = (0, 0, 0), 0, core
     if previous:
         tag = previous.get("tag_name", "")
@@ -53,6 +75,10 @@ def plan():
         if not tag.startswith("v") or marker is None:
             raise ValueError("上一版缺少可比较的版本或 Android 构建记录")
         previous_version, previous_code, previous_core = version_parts(tag[1:]), int(marker[1]), marker[2]
+        for core_code, published_core in published_cores(repo, token):
+            previous_code = max(previous_code, core_code)
+            if version_parts(published_core[1:]) > version_parts(previous_core[1:]):
+                previous_core = published_core
 
     if weekly:
         if publish and previous is None:
@@ -63,11 +89,13 @@ def plan():
         if not upstream_tag.startswith("v") or upstream.get("draft") or upstream.get("prerelease"):
             raise ValueError("上游未返回正式内核版本")
         upstream_version = version_parts(upstream_tag[1:])
-        if upstream_version <= max(version_parts(core[1:]), version_parts(previous_core[1:])):
+        if upstream_version <= version_parts(previous_core[1:]):
             print("上游正式内核版本无需更新。")
             return {"needed": "false"}
-        major, minor, patch = max(version_parts(version), previous_version)
-        version, code, core = f"{major}.{minor}.{patch + 1}", max(code, previous_code) + 1, upstream_tag
+        if previous:
+            source = previous["tag_name"]
+            version = source[1:]
+        code, core = (previous_code if previous else code) + 1, upstream_tag
         rebuild = True
     elif publish:
         if os.environ.get("GITHUB_REF_NAME") != f"v{version}":
@@ -82,10 +110,13 @@ def plan():
     return {
         "needed": "true",
         "version": version,
+        "android_version": f"{version}-{core}" if weekly else version,
         "code": str(code),
         "core": core,
         "rebuild": str(rebuild).lower(),
         "publish": str(publish).lower(),
+        "tag": f"android-v{version}-b{code}-core-{core}" if weekly else f"v{version}",
+        "source": source,
     }
 
 

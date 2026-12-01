@@ -55,14 +55,28 @@ void main() {
     Map<String, Object?>? metadata,
     Future<http.Response> Function(http.Request)? assetResponse,
     AppUpdateTarget target = AppUpdateTarget.android,
+    String currentVersion = '1.0.9',
+    int currentBuild = 0,
+    List<List<Map<String, Object?>>> corePages = const [],
   }) {
     final update = AppUpdateService(
       repository: repository,
-      currentVersion: '1.0.9',
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
       target: target,
       staging: staging,
       client: MockClient((request) async {
         if (request.url.host == 'api.github.com') {
+          if (!request.url.path.endsWith('/latest')) {
+            final page = int.parse(request.url.queryParameters['page']!);
+            return http.Response(
+              jsonEncode(corePages[page - 1]),
+              200,
+              headers: {
+                if (page < corePages.length) 'link': '<ignored>; rel="next"',
+              },
+            );
+          }
           return http.Response(jsonEncode(metadata ?? release()), 200);
         }
         return assetResponse == null
@@ -82,6 +96,49 @@ void main() {
       service(target: AppUpdateTarget.windows).check(),
       throwsA(updateError('release_asset_missing')),
     );
+  });
+
+  test('Android 按构建号发现同应用版本的内核更新，并返回 APK 实际版本名', () async {
+    const base = '1.0.7';
+    const core = 'v1.19.34';
+    const actualVersion = '$base-$core';
+    const tag = 'android-v$base-b9-core-$core';
+    const name = 'MihomoManager-$actualVersion-android-arm64.apk';
+    final stable = release(tag: 'v$base')
+      ..['body'] = '<!-- mihomo-manager-build:8;core:v1.19.29 -->';
+    final weekly = release(tag: tag, prerelease: true)
+      ..['body'] = '<!-- mihomo-manager-build:9;core:$core -->'
+      ..['assets'] = [
+        {
+          'name': name,
+          'browser_download_url':
+              'https://github.com/$repository/releases/download/$tag/$name',
+          'digest': checksum,
+          'size': bytes.length,
+          'state': 'uploaded',
+        },
+      ];
+    Future<AppRelease?> check(
+      int build, {
+      AppUpdateTarget target = AppUpdateTarget.android,
+    }) => service(
+      target: target,
+      currentVersion: base,
+      currentBuild: build,
+      metadata: stable,
+      corePages: target == AppUpdateTarget.android
+          ? [
+              [],
+              [weekly],
+            ]
+          : [],
+    ).check();
+    final candidate = await check(8);
+    expect(candidate?.version, actualVersion);
+    expect(candidate?.buildNumber, 9);
+    expect(candidate?.assetName, name);
+    expect(await check(9), isNull);
+    expect(await check(0, target: AppUpdateTarget.windows), isNull);
   });
 
   test('拒绝预发布、重复资产、缺失摘要与错误来源', () async {

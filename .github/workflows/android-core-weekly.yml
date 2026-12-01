@@ -2,7 +2,7 @@ name: 每周检查 Android 内核更新
 
 on:
   schedule:
-    - cron: "17 1 * * 1"
+    - cron: "0 16 * * 0"
   workflow_dispatch:
 
 permissions:
