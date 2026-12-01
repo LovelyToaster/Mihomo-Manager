@@ -138,6 +138,10 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: 安装 Android SDK 工具
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0 cmake;3.22.1 ndk;28.2.13676358
       - uses: subosito/flutter-action@fd55f4c5af5b953cc57a2be44cb082c8f6635e8e # v2.21.0
         with:
           flutter-version: "3.44.9"
@@ -149,17 +153,16 @@ jobs:
       - name: 重建带 TUN 补丁的 Android 内核
         if: needs.plan.outputs.rebuild == 'true'
         run: bash packaging/build-android-core.sh "$CORE_VERSION"
-      - name: 配置 SDK 与发行密钥
+      - name: 安装 Flutter 依赖
+        run: flutter pub get
+      - name: 准备 Android 发行密钥
+        if: needs.plan.outputs.publish == 'true'
         env:
-          KEYSTORE_BASE64: ${{ needs.plan.outputs.publish == 'true' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'cmake;3.22.1'
-          flutter pub get
-          if [[ "$PUBLISH" == true ]]; then
-            test -n "$KEYSTORE_BASE64"
-            umask 077
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/mihomo-android-release.jks"
-          fi
+          test -n "$KEYSTORE_BASE64"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/mihomo-android-release.jks"
       - name: 打包 Android arm64
         env:
           MIHOMO_ANDROID_KEYSTORE: ${{ runner.temp }}/mihomo-android-release.jks
